@@ -289,6 +289,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn truncates_multibyte_output_at_char_boundary() {
+        // `git show` of a committed file whose content puts byte MAX_BYTES
+        // inside a 4-byte emoji: 7999 'a' bytes, then the emoji.
+        let dir = std::env::temp_dir().join(format!("rem-trunc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("f.txt");
+        let content = format!("{}{}", "a".repeat(MAX_BYTES - 1), "\u{1f600}".repeat(10));
+        std::fs::write(&file, &content).unwrap();
+        git_in(&dir, &["init", "-q"]);
+        git_in(&dir, &["add", "."]);
+        git_in(
+            &dir,
+            &[
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "-m",
+                "base",
+            ],
+        );
+        // `git show HEAD:f.txt` outputs the file verbatim plus nothing else.
+        let out = run_git_in(&dir, vec!["show".into(), "HEAD:f.txt".into()])
+            .await
+            .unwrap();
+        assert!(
+            out.ends_with(" [truncated to 7999 bytes]"),
+            "tail: {}",
+            &out[out.len().saturating_sub(40)..]
+        );
+        let body = out.strip_suffix(" [truncated to 7999 bytes]").unwrap();
+        assert_eq!(body.matches('a').count(), MAX_BYTES - 1);
+        assert!(!out.contains('\u{1f600}'));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn restore_diff_clean_snapshot_discards_turn_changes() {
         // Pre-turn was clean: the REAL capture path (run_git_in) yields the
         // "(clean)" sentinel, and restore discards the turn's edits to HEAD.

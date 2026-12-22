@@ -450,6 +450,45 @@ mod tests {
         assert_eq!(out[0].2, "An HTTP client");
     }
 
+    #[tokio::test]
+    async fn truncates_multibyte_fetch_at_char_boundary() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // Body: 99 'a' bytes + 4-byte emoji; cap 100 falls inside the emoji.
+        let body = format!("{}{}", "a".repeat(99), "\u{1f600}".repeat(10));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req = [0u8; 1024];
+            let _ = sock.read(&mut req).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+        let mut ctx = ToolContext::new();
+        let out = WebFetchTool
+            .call(
+                &mut ctx,
+                WebFetchArgs {
+                    url: format!("http://{addr}/"),
+                    max_bytes: Some(100),
+                },
+            )
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert!(
+            out.starts_with("HTTP 200 [truncated to 99 bytes]"),
+            "got: {out}"
+        );
+        let body = out.split_once('\n').unwrap().1;
+        assert_eq!(body.matches('a').count(), 99);
+        assert!(!out.contains('\u{1f600}'));
+    }
+
     // Live network check: needs DuckDuckGo access. Ignored by default so
     // `cargo test` stays green offline; run with `cargo test -- --ignored`.
     #[tokio::test]

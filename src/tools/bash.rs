@@ -83,3 +83,30 @@ impl Tool for BashTool {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn truncates_multibyte_output_at_char_boundary() {
+        let cmd = format!(
+            "printf '%s' \"{}{}\"",
+            "a".repeat(MAX_BYTES - 1),
+            "\u{1f600}".repeat(10)
+        );
+        let mut ctx = ToolContext::new();
+        let out = BashTool
+            .call(&mut ctx, BashArgs { command: cmd })
+            .await
+            .unwrap();
+        assert!(
+            out.starts_with("exit: 0 [truncated to 7999 bytes]"),
+            "got: {:.80}",
+            out
+        );
+        let body = out.split_once('\n').unwrap().1;
+        assert_eq!(body.matches('a').count(), MAX_BYTES - 1);
+        assert!(!out.contains('\u{1f600}'));
+    }
+}
