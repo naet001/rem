@@ -129,8 +129,9 @@ pub(crate) async fn run_git_in(
 
     let mut note = String::new();
     if combined.len() > MAX_BYTES {
-        combined.truncate(MAX_BYTES);
-        note = format!(" [truncated to {MAX_BYTES} bytes]");
+        let cut = combined.floor_char_boundary(MAX_BYTES);
+        combined.truncate(cut);
+        note = format!(" [truncated to {cut} bytes]");
     }
 
     if combined.trim().is_empty() {

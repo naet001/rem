@@ -99,8 +99,9 @@ impl Tool for WebFetchTool {
         let mut note = String::new();
         let mut out = text;
         if out.len() > cap {
-            out.truncate(cap);
-            note = format!(" [truncated to {cap} bytes]");
+            let cut = out.floor_char_boundary(cap);
+            out.truncate(cut);
+            note = format!(" [truncated to {cut} bytes]");
         }
         Ok(format!("HTTP {}{note}\n{out}", status.as_u16()))
     }

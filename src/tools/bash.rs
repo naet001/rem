@@ -69,8 +69,9 @@ impl Tool for BashTool {
 
         let mut note = String::new();
         if combined.len() > MAX_BYTES {
-            combined.truncate(MAX_BYTES);
-            note = format!(" [truncated to {MAX_BYTES} bytes]");
+            let cut = combined.floor_char_boundary(MAX_BYTES);
+            combined.truncate(cut);
+            note = format!(" [truncated to {cut} bytes]");
         }
 
         Ok(format!(

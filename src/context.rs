@@ -251,12 +251,18 @@ impl Context {
                 for item in content.iter_mut() {
                     if let UserContent::ToolResult(result) = item {
                         for c in result.content.iter_mut() {
-                            if let ToolResultContent::Text(t) = c
-                                && t.text.len() > Self::TOOL_BUDGET
-                            {
-                                let dropped = t.text.len() - Self::TOOL_BUDGET;
-                                t.text.truncate(Self::TOOL_BUDGET);
-                                t.text.push_str(&format!(" [truncated {dropped} chars]"));
+                            if let ToolResultContent::Text(t) = c {
+                                let chars = t.text.chars().count();
+                                if chars > Self::TOOL_BUDGET {
+                                    let dropped = chars - Self::TOOL_BUDGET;
+                                    let cut = t
+                                        .text
+                                        .char_indices()
+                                        .nth(Self::TOOL_BUDGET)
+                                        .map_or(t.text.len(), |(i, _)| i);
+                                    t.text.truncate(cut);
+                                    t.text.push_str(&format!(" [truncated {dropped} chars]"));
+                                }
                             }
                         }
                     }
@@ -438,6 +444,29 @@ mod tests {
         let text = r.content[0].as_text().unwrap();
         assert!(text.len() <= Context::TOOL_BUDGET + 40);
         assert!(text.contains("[truncated 500 chars]"));
+    }
+
+    #[test]
+    fn truncates_long_multibyte_results_at_char_boundary() {
+        let mut ctx = Context::new();
+        // Byte offset TOOL_BUDGET falls inside the first emoji.
+        let input = format!(
+            "{}{}",
+            "a".repeat(Context::TOOL_BUDGET - 1),
+            "😀".repeat(10)
+        );
+        ctx.messages_mut().push(tool_msg(&input));
+        ctx.truncate_new(0);
+        let Message::User { content } = &ctx.messages()[0] else {
+            panic!("expected user msg");
+        };
+        let UserContent::ToolResult(r) = &content[0] else {
+            panic!("expected tool result");
+        };
+        let text = r.content[0].as_text().unwrap();
+        assert!(text.starts_with(&"a".repeat(Context::TOOL_BUDGET - 1)));
+        assert!(text.contains('😀'));
+        assert!(text.ends_with(" [truncated 9 chars]"));
     }
 
     #[test]
