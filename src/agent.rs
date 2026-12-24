@@ -1,16 +1,18 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use futures::StreamExt;
 use rig::{
     agent::AgentBuilder,
     agent::{
-        AgentHook, CompletionResponseEvent, HookContext, ObservationAction, ToolResultAction,
-        ToolResultEvent,
+        AgentHook, CompletionResponseEvent, HookContext, MultiTurnStreamItem, ObservationAction,
+        PromptResponse, ToolResultAction, ToolResultEvent,
     },
     client::CompletionClient,
     completion::{Chat, Prompt},
     message::{AssistantContent, ToolChoice},
     providers::{anthropic, openai},
+    streaming::{StreamedAssistantContent, StreamingChat},
 };
 
 use crate::{
@@ -41,6 +43,13 @@ pub trait AgentLoop {
     #[allow(dead_code)]
     fn last_reasoning(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// Live assistant text for the model turn currently streaming. The TUI
+    /// polls this alongside `last_tool_events` for the in-pane preview; it is
+    /// reset when a tool call commits and set to the final reply at turn end.
+    /// Defaulted so non-streaming `AgentLoop` impls need no changes.
+    fn streaming_text(&self) -> String {
+        String::new()
     }
     /// Model id for the TUI footer. Defaulted for other impls.
     fn model_name(&self) -> String {
@@ -291,6 +300,10 @@ pub const FULL_OUTPUT_CAP: usize = 4000;
 struct ToolRecorder {
     events: Arc<Mutex<Vec<ToolEvent>>>,
     reasoning: Arc<Mutex<Vec<String>>>,
+    /// Accumulated assistant text of the model turn currently streaming.
+    /// Written by `RigAgent::chat` as stream deltas arrive and polled by the
+    /// TUI watcher; never hooks (text deltas are not result events).
+    stream_text: Arc<Mutex<String>>,
 }
 
 impl AgentHook for ToolRecorder {
@@ -1108,14 +1121,65 @@ impl AgentLoop for RigAgent {
         let prompt_owned: String = prompt.to_owned();
         let inner_lock = &self.inner;
         let ctx_lock = &self.context;
+        let text_lock = &self.recorder.stream_text;
+        // A cancelled previous turn may have left partial text; the preview
+        // belongs to this turn only.
+        if let Ok(mut guard) = text_lock.lock() {
+            guard.clear();
+        }
         let reply = with_retry(move |_| {
             let p = prompt_owned.clone();
             async move {
+                // Retried attempts restart the preview so tokens from a failed
+                // stream are never prepended to the successful attempt.
+                if let Ok(mut guard) = text_lock.lock() {
+                    guard.clear();
+                }
                 let inner = inner_lock.read().await;
-                let mut ctx = ctx_lock.lock().await;
-                Chat::chat(&*inner, p, ctx.messages_mut())
-                    .await
-                    .map_err(|e| e.to_string())
+                // Snapshot the caller-owned history; the streaming driver does
+                // not mutate it in place, so commit the returned transcript
+                // only after the final response arrives (failures leave history
+                // untouched, same contract as the blocking Chat path).
+                let history = ctx_lock.lock().await.messages_mut().clone();
+                let mut stream = StreamingChat::stream_chat(&*inner, p, history).await;
+                let mut final_response: Option<PromptResponse> = None;
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(MultiTurnStreamItem::StreamAssistantItem(
+                            StreamedAssistantContent::Text(text),
+                        )) => {
+                            if let Ok(mut guard) = text_lock.lock() {
+                                guard.push_str(&text.text);
+                            }
+                        }
+                        // The model turn committed to a tool call: the next model
+                        // turn starts a fresh reply, so drop the narration that
+                        // preceded the call from the live preview.
+                        Ok(MultiTurnStreamItem::StreamAssistantItem(
+                            StreamedAssistantContent::ToolCall { .. },
+                        ))
+                        | Ok(MultiTurnStreamItem::ModelTurnRetried { .. }) => {
+                            if let Ok(mut guard) = text_lock.lock() {
+                                guard.clear();
+                            }
+                        }
+                        Ok(MultiTurnStreamItem::FinalResponse(response)) => {
+                            final_response = Some(response);
+                        }
+                        Ok(_) => {}
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+                let response = final_response
+                    .ok_or_else(|| "stream ended without a final response".to_string())?;
+                let Some(messages) = response.messages else {
+                    return Err("stream returned no message history".to_string());
+                };
+                ctx_lock.lock().await.set_messages(messages);
+                if let Ok(mut guard) = text_lock.lock() {
+                    *guard = response.output.clone();
+                }
+                Ok(response.output)
             }
         })
         .await
@@ -1179,6 +1243,14 @@ impl AgentLoop for RigAgent {
     fn last_reasoning(&self) -> Vec<String> {
         self.recorder
             .reasoning
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    fn streaming_text(&self) -> String {
+        self.recorder
+            .stream_text
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()

@@ -1,7 +1,7 @@
 # rem — TODO: parity with Claude Code / Codex CLI / Pi
 
 Source: gap analysis of `rem` (dev @ d819188) vs Claude Code, Codex CLI, Pi agent.
-Last updated: 2026-10-06
+Last updated: 2026-12-24
 
 Legend: `[ ]` todo, `[/]` in-progress branch, `[x]` done.
 
@@ -84,9 +84,9 @@ Legend: `[ ]` todo, `[/]` in-progress branch, `[x]` done.
 
 ## Tech debt / correctness
 
-- [ ] `edit` uniqueness check is `O(n·m)` string scan — fine, but error shows only 120 chars; include line numbers
+- [x] `edit` uniqueness check is `O(n·m)` string scan — fine, but error shows only 120 chars; include line numbers (done 2026-12-24; also made 120-char preview char-safe)
 - [ ] `split_segments` shell parser: document as heuristic, add fuzz tests for `$(...)`, quotes, `#` comments
-- [ ] `Context::TOOL_BUDGET=2000` chars vs bytes mismatch (`truncate` on bytes, note on `len()`); unify on chars
+- [x] `Context::TOOL_BUDGET=2000` chars vs bytes mismatch (`truncate` on bytes, note on `len()`); unify on chars (done via `4b75145`, regression test `01a2823`)
 - [ ] SQLite: WAL mode, index on `project_root, updated_at`; prune old sessions (`/prune`)
 - [ ] TUI (5251 lines): split `tui.rs` into `tui/{app,events,render,commands}.rs`
 - [ ] Glossary promises `permission ...` transcript blocks — implement or drop the claim

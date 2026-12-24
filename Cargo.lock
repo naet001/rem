@@ -5474,6 +5474,7 @@ dependencies = [
  "axum",
  "crossterm",
  "dirs 7.0.0",
+ "futures",
  "glob",
  "html-escape",
  "http",

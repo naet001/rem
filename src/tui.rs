@@ -56,12 +56,17 @@ struct TurnResult {
     seq: u64,
 }
 
-/// One live tool observation pushed from the hook while a turn is running.
-struct ThinkMsg {
-    name: String,
-    preview: String,
-    ok: bool,
-    summary: String,
+/// One live observation pushed from the worker while a turn is running:
+/// a resolved tool row, or a snapshot of the assistant text currently
+/// streaming for the in-pane preview.
+enum ThinkMsg {
+    Tool {
+        name: String,
+        preview: String,
+        ok: bool,
+        summary: String,
+    },
+    Text(String),
 }
 
 struct TerminalInputMode {
@@ -294,6 +299,24 @@ fn full_clear_and_reanchor(
         pane_height,
     )
     .context("resize composer viewport")?;
+    Ok(())
+}
+
+fn draw_tui(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    app: &mut App,
+) -> anyhow::Result<()> {
+    use crossterm::{
+        execute,
+        terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
+    };
+    execute!(io::stdout(), BeginSynchronizedUpdate)?;
+    let result = terminal
+        .draw(|f| render_frame(f, app))
+        .context("draw frame");
+    let end = execute!(io::stdout(), EndSynchronizedUpdate);
+    result?;
+    end.context("finish synchronized update")?;
     Ok(())
 }
 
@@ -1602,6 +1625,10 @@ struct App {
     /// themselves went straight to scrollback). Used by `abort_turn` to
     /// synthesize the `Interrupted (N tools)` trailer.
     streamed_tools: usize,
+    /// Latest assistant text snapshot from the streaming watcher, painted as
+    /// a transient preview above the composer while busy. Cleared on
+    /// submit/abort/finish; the final reply still commits via scrollback.
+    streaming_text: String,
     /// Slash-menu selection index (ADR-0007). `None` = menu closed;
     /// `Some(i)` = menu open with row `i` highlighted.
     menu_sel: Option<usize>,
@@ -1662,6 +1689,7 @@ fn abort_turn(app: &mut App) {
     app.busy = false;
     let n = app.streamed_tools;
     app.streamed_tools = 0;
+    app.streaming_text.clear();
     app.enqueue_notice("interrupted.".to_string());
     if n > 0 {
         app.enqueue_trailer(format!(
@@ -1715,6 +1743,7 @@ impl App {
             busy_since: Instant::now(),
             dirty: true,
             streamed_tools: 0,
+            streaming_text: String::new(),
             menu_sel: None,
             skill_names: Vec::new(),
             model_names: Vec::new(),
@@ -1847,6 +1876,7 @@ impl App {
             ));
         }
         self.streamed_tools = 0;
+        self.streaming_text.clear();
         self.dirty = true;
     }
     fn replay_json(&mut self, json: &str) {
@@ -2060,9 +2090,7 @@ fn event_loop(
                     .context("resize composer viewport")?;
                 }
             }
-            terminal
-                .draw(|f| render_frame(f, app))
-                .context("draw frame")?;
+            draw_tui(terminal, app)?;
             app.dirty = false;
         }
 
@@ -2083,9 +2111,7 @@ fn event_loop(
                     full_clear_and_reanchor(terminal, app, w.max(1), h.max(1))?;
                     // Freeze transcript insertion for one frame after resize.
                     app.skip_drain_once = true;
-                    terminal
-                        .draw(|f| render_frame(f, app))
-                        .context("draw on resize")?;
+                    draw_tui(terminal, app)?;
                     app.dirty = false;
                 }
                 _ => {}
@@ -2738,6 +2764,7 @@ fn submit(
                             // screen wipe. Only the notice below survives.
                             app.print_queue.clear();
                             app.streamed_tools = 0;
+                            app.streaming_text.clear();
                             app.session_picker = None;
                             app.request_clear_screen = true;
                             app.enqueue_notice("new session.".to_string());

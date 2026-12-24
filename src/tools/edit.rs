@@ -91,10 +91,37 @@ impl Tool for EditTool {
 
 fn trunc(s: &str) -> String {
     const N: usize = 120;
-    if s.len() <= N {
+    if s.chars().count() <= N {
         s.to_string()
     } else {
-        format!("{}…", &s[..N])
+        let cut = s.char_indices().nth(N).map_or(s.len(), |(i, _)| i);
+        format!("{}…", &s[..cut])
+    }
+}
+
+fn line_number(content: &str, offset: usize) -> usize {
+    content.as_bytes()[..offset]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+        + 1
+}
+
+fn format_lines(lines: &[usize]) -> String {
+    const MAX_LISTED: usize = 10;
+    let mut out = lines
+        .iter()
+        .take(MAX_LISTED)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if lines.len() > MAX_LISTED {
+        out.push_str(&format!(", … (+{})", lines.len() - MAX_LISTED));
+    }
+    if lines.len() == 1 {
+        format!("line {out}")
+    } else {
+        format!("lines {out}")
     }
 }
 
@@ -112,8 +139,13 @@ pub(crate) fn find_edit_span(
 ) -> Result<(usize, usize), String> {
     let count = content.matches(old).count();
     if count > 1 {
+        let lines: Vec<usize> = content
+            .match_indices(old)
+            .map(|(i, _)| line_number(content, i))
+            .collect();
         return Err(format!(
-            "oldText matches {count} times, must be unique: {:?}",
+            "oldText matches {count} times, must be unique ({}): {:?}",
+            format_lines(&lines),
             trunc(old)
         ));
     }
@@ -171,17 +203,21 @@ fn fuzzy_span(content: &str, old: &str) -> Result<(usize, usize), String> {
                 let (last, _, le) = lines[i + want.len() - 1];
                 let start = fs + first.len().saturating_sub(first.trim_start().len());
                 let end = le - last.len().saturating_sub(last.trim_end().len());
-                spans.push((start, end));
+                spans.push((start, end, i + 1));
             }
         }
     }
     match spans.len() {
         0 => Err(format!("oldText not found: {:?}", trunc(old))),
-        1 => Ok(spans[0]),
-        n => Err(format!(
-            "oldText matches {n} times, must be unique: {:?}",
-            trunc(old)
-        )),
+        1 => Ok((spans[0].0, spans[0].1)),
+        n => {
+            let lines: Vec<usize> = spans.iter().map(|&(_, _, line)| line).collect();
+            Err(format!(
+                "oldText matches {n} times, must be unique ({}): {:?}",
+                format_lines(&lines),
+                trunc(old)
+            ))
+        }
     }
 }
 
@@ -221,6 +257,24 @@ mod tests {
     fn fuzzy_rejects_ambiguous_windows() {
         let err = apply_edit("a  b\na  b\n", "a b", "x", true).unwrap_err();
         assert!(err.contains("matches 2 times"), "{err}");
+        assert!(err.contains("lines 1, 2"), "{err}");
+    }
+
+    #[test]
+    fn exact_duplicate_error_lists_match_lines() {
+        let err = apply_edit("dup\na\nb\ndup\n", "dup", "x", false).unwrap_err();
+        assert!(err.contains("matches 2 times"), "{err}");
+        assert!(err.contains("lines 1, 4"), "{err}");
+    }
+
+    #[test]
+    fn trunc_handles_multibyte_at_cutoff() {
+        let old = format!("{}😀😀", "a".repeat(119));
+        let cut = trunc(&old);
+        assert!(cut.ends_with("😀…"), "got: {cut}");
+        assert_eq!(cut.chars().count(), 121);
+        let err = apply_edit("needle", &old, "x", false).unwrap_err();
+        assert!(err.contains("not found"), "{err}");
     }
 
     #[test]
